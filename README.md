@@ -13,17 +13,19 @@ CUDA kernel 学习与练习仓库，包含两类内容：
 
 ```
 CUDA_Kernel_Learning_Repo/
-├── kernels/                  # 算子题解（可直接提交 solve 接口）
-│   ├── batched_gemm.cu
-│   ├── int8_gemm.cu
-│   ├── speculative_decoding_verify.cu
-│   └── token_embedding.cu
-└── projects/                 # 学习 & benchmark 工程
-    ├── thread_tile.cu        # Thread / Warp Tile GEMM（FP32/FP16/WMMA）
+├── kernels/                        # 算子题解（可直接提交 solve 接口）
+│   ├── batched_gemm.cu             # Batched FP32 GEMM
+│   ├── int8_gemm.cu                # INT8 量化矩阵乘
+│   ├── moe_topk_gating.cu          # MoE Top-K Gating + Softmax
+│   ├── nearest_neighbor.cu         # 3D 最近邻（排除自身）
+│   ├── speculative_decoding_verify.cu  # 投机解码 token 验证
+│   └── token_embedding.cu          # Token Embedding + LayerNorm
+└── projects/                       # 学习 & benchmark 工程
+    ├── thread_tile.cu              # Thread / Warp Tile GEMM（FP32/FP16/WMMA）
     ├── thread_tile_bench.cu
     ├── thread_tile_cutlass.cu
     ├── thread_tile_cublaslt.cu
-    ├── nvshmem_*.cu          # NVSHMEM 通信 demo / 对比
+    ├── nvshmem_*.cu                # NVSHMEM 通信 demo / 对比
     └── Makefile
 ```
 
@@ -31,12 +33,27 @@ CUDA_Kernel_Learning_Repo/
 
 ## Kernels 一览
 
-| 文件 | 算子 | 核心思路 |
-|------|------|----------|
-| `batched_gemm.cu` | Batched FP32 GEMM | Thread Tile + `blockIdx.z` 遍历 batch |
-| `int8_gemm.cu` | INT8 量化矩阵乘 | int32 累加 `(A-z_A)(B-z_B)`，写回时再 float 缩放 + clamp |
-| `speculative_decoding_verify.cu` | 投机解码 token 验证 | 每序列一线程，接受/拒绝 + adj 分布重采样 |
-| `token_embedding.cu` | Token Embedding + LayerNorm | 每 `(b,t)` 一个 block，D 维 warp/block reduce |
+### 按类别
+
+| 类别 | 文件 | 算子 |
+|------|------|------|
+| 矩阵乘 | `batched_gemm.cu` | Batched FP32 GEMM |
+| 矩阵乘 | `int8_gemm.cu` | INT8 量化 GEMM |
+| Transformer / MoE | `token_embedding.cu` | Embedding + LayerNorm |
+| Transformer / MoE | `moe_topk_gating.cu` | Top-K Gating + Softmax |
+| 推理 | `speculative_decoding_verify.cu` | 投机解码验证 |
+| 几何 / 搜索 | `nearest_neighbor.cu` | 3D 最近邻 |
+
+### 实现要点
+
+| 文件 | 核心思路 | Launch 配置 |
+|------|----------|-------------|
+| `batched_gemm.cu` | Thread Tile GEMM + `blockIdx.z` 遍历 batch | `grid(⌈N/128⌉, ⌈M/128⌉, BATCH)`, `block(256)` |
+| `int8_gemm.cu` | smem 存 int8，int32 累加 `(A-z_A)(B-z_B)`，写回时 float 缩放 + clamp | 同 Thread Tile |
+| `moe_topk_gating.cu` | 每行（token）一线程，插入维护 top-k，对 k 个 logit 做 softmax | `grid(⌈M/256⌉)`, `block(256)` |
+| `nearest_neighbor.cu` | 每点一个 block，256 thread 分扫 j + smem tile | `grid(N)`, `block(256)` |
+| `speculative_decoding_verify.cu` | 每序列一线程，左到右接受/拒绝，adj 分布 inverse CDF 重采样 | `grid(⌈B/256⌉)`, `block(256)` |
+| `token_embedding.cu` | 每 `(b,t)` 一个 block，gather embedding + D 维 LayerNorm reduce | `grid(B*T)`, `block(256)` |
 
 ### 接口签名
 
@@ -45,11 +62,18 @@ CUDA_Kernel_Learning_Repo/
 void solve(const float* A, const float* B, float* C,
            int BATCH, int M, int N, int K);
 
-// INT8 GEMM with per-tensor quantization
+// INT8 GEMM: C = quantize( (A-z_A) @ (B-z_B) )
 void solve(const int8_t* A, const int8_t* B, int8_t* C,
            int M, int N, int K,
            float scale_A, float scale_B, float scale_C,
            int zero_point_A, int zero_point_B, int zero_point_C);
+
+// MoE Top-K Gating: 每行选 top-k logit，softmax 得权重
+void solve(const float* logits, float* topk_weights, int* topk_indices,
+           int M, int E, int k);
+
+// Nearest Neighbor: indices[i] = argmin_{j≠i} ||points[i] - points[j]||²
+void solve(const float* points, int* indices, int N);
 
 // Speculative decoding verification
 void solve(const int* draft_tokens, const float* draft_probs,
@@ -68,10 +92,12 @@ void solve(const int* token_ids, const int* position_ids,
 单个 kernel 可与测试文件一起编译：
 
 ```bash
-nvcc kernels/batched_gemm.cu test.cu -o test_batched_gemm
-nvcc kernels/int8_gemm.cu test.cu -o test_int8_gemm
+nvcc kernels/batched_gemm.cu              test.cu -o test_batched_gemm
+nvcc kernels/int8_gemm.cu                 test.cu -o test_int8_gemm
+nvcc kernels/moe_topk_gating.cu           test.cu -o test_moe_topk
+nvcc kernels/nearest_neighbor.cu          test.cu -o test_nearest_neighbor
 nvcc kernels/speculative_decoding_verify.cu test.cu -o test_spec_decode
-nvcc kernels/token_embedding.cu test.cu -o test_token_embedding
+nvcc kernels/token_embedding.cu           test.cu -o test_token_embedding
 ```
 
 ---
@@ -114,7 +140,7 @@ make thread_tile
 
 ## 通用设计模式
 
-### 1. Thread Tile GEMM 模板
+### 1. Thread Tile GEMM
 
 ```
 BM, BN, BK  →  block tile 大小
@@ -124,6 +150,12 @@ block size  →  (BM/TM) × (BN/TN)，通常 256
 
 K 循环固定四步：加载 smem → `__syncthreads` → 计算 accum → `__syncthreads`
 
+计算核心一行：
+
+```cpp
+accum[r][c] += As[(ty+r)*BK + i] * Bs[i*BN + (tx+c)];
+```
+
 ### 2. Batched GEMM
 
 在单 GEMM 基础上加第三维 grid：
@@ -131,11 +163,43 @@ K 循环固定四步：加载 smem → `__syncthreads` → 计算 accum → `__s
 ```cpp
 dim3 grid(CEIL(N, BN), CEIL(M, BM), BATCH);
 A += batch_idx * M * K;
+B += batch_idx * K * N;
+C += batch_idx * M * N;
 ```
 
-### 3. LayerNorm / Reduction
+### 3. 行独立算子（MoE Gating / 稀疏逻辑）
 
-每个归一化单元（如一个 token）一个 block，block 内做 sum / sum-of-squares 归约，结果通过 shared memory 广播给所有 thread。
+每行（token / 序列）由一个 thread 或一个 block 独立处理，无跨行依赖：
+
+```cpp
+int row = blockIdx.x * blockDim.x + threadIdx.x;
+const float* row_logits = logits + row * E;
+```
+
+### 4. 点 / token 级 block（Nearest Neighbor / Embedding）
+
+每个查询单元（一个点 i、一个 (b,t) 对）对应一个 block，block 内 thread 协作：
+
+- **Nearest Neighbor**：thread 分扫候选 j，smem tile 缓存点，block reduce 取最小距离
+- **LayerNorm**：thread 分扫 D 维，block reduce 求 mean / variance，再写回
+
+### 5. Reduction 广播
+
+block 内 warp / shared memory 归约后，**必须**把结果广播给所有 thread（写入 `__shared__` 再 `__syncthreads`），否则只有 thread 0 持有正确结果。
+
+---
+
+## 常见踩坑
+
+| 场景 | 错误写法 | 正确写法 |
+|------|----------|----------|
+| Thread Tile 写回 C | `C[row*N + col]` | `C[(ty+row)*N + (tx+col)]` |
+| INT8 边界 padding | 填 `0` | 填 `zero_point_A / B` |
+| INT8 输出公式 | `round(accum / scale_C)` | `round(accum * sA*sB/sC + zC)` 再 clamp |
+| LayerNorm reduce | 直接 return 归约值 | shared memory 广播给全 block |
+| MoE softmax | 对整行 E 个 logit 做 | **只对 top-k 个**做 softmax |
+| `#define BM 128` + 模板 `BM` | 宏展开冲突 | 删掉宏或改名 `TILE_M` |
+| `half*` vs `float*` kernel | 类型不匹配 | 统一类型或 load 时 `__half2float` |
 
 ---
 
@@ -147,8 +211,13 @@ A += batch_idx * M * K;
 
 ---
 
-## 备注
+## 学习路线建议
 
-- `kernels/` 中部分题目官方例题与量化公式在极端 scale 下可能数值不完全一致，实现以题面「int32 累加 + float 缩放」描述为准
-- INT8 GEMM 边界 padding 需填 `zero_point`，不能填 0，否则 `(0 - z)` 会污染累加
-- Thread Tile 写回 C 时注意索引：`(ty + row) * N + (tx + col)`，不是 `row * N + col`
+```
+1. Thread Tile GEMM（projects/thread_tile.cu）  →  理解 smem / tiling / K 循环
+2. batched_gemm.cu                              →  加 batch 维，复用 GEMM
+3. int8_gemm.cu                                 →  量化、int32 累加、写回缩放
+4. token_embedding.cu / moe_topk_gating.cu      →  Transformer 基础算子
+5. speculative_decoding_verify.cu               →  条件分支 + 概率采样
+6. nearest_neighbor.cu                          →  O(N²) 并行 + smem tile 优化
+```
