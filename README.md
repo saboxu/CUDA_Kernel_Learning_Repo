@@ -21,16 +21,23 @@ CUDA_Kernel_Learning_Repo/
 │   ├── nearest_neighbor.cu         # 3D 最近邻（排除自身）
 │   ├── speculative_decoding_verify.cu  # 投机解码 token 验证
 │   └── token_embedding.cu          # Token Embedding + LayerNorm
-├── mega-moe/                       # Mega-MoE 代码导读（DeepGEMM sm90_fp8_mega_moe）
+├── mega-moe/                       # Mega-MoE / DeepEP 阅读笔记
 │   ├── README.md
 │   ├── part1_overview_and_dispatch.md
-│   └── part2_pull_symm_memory_and_wgmma.md
+│   ├── part2_pull_symm_memory_and_wgmma.md
+│   └── part3_deepep_full_pipeline.md   # DeepEP Prologue→Combine 全流程
 └── projects/                       # 学习 & benchmark 工程
     ├── thread_tile.cu              # Thread / Warp Tile GEMM（FP32/FP16/WMMA）
     ├── thread_tile_bench.cu
     ├── thread_tile_cutlass.cu
     ├── thread_tile_cublaslt.cu
     ├── nvshmem_*.cu                # NVSHMEM 通信 demo / 对比
+    ├── moe_verify.py               # DeepEP vs all2all 正确性验证
+    ├── sglang_moe_profiling/       # SGLang MoE profiling（只读 SGLang，不改源码）
+    │   ├── README.md
+    │   ├── bench_dispatch_pipeline.py
+    │   ├── run_isolated_sglang_bench.sh
+    │   └── ...
     └── Makefile
 ```
 
@@ -243,7 +250,32 @@ block 内 warp / shared memory 归约后，**必须**把结果广播给所有 th
 4. token_embedding.cu / moe_topk_gating.cu      →  Transformer 基础算子
 5. speculative_decoding_verify.cu               →  条件分支 + 概率采样
 6. nearest_neighbor.cu                          →  O(N²) 并行 + smem tile 优化
-7. mega-moe/part1 → part2                       →  Mega-MoE fused kernel 阅读（需多卡 EP / DeepGEMM 环境）
+7. mega-moe/part1 → part2 → part3              →  Mega-MoE + DeepEP 全流程（EP / DeepGEMM 环境）
+8. projects/sglang_moe_profiling                →  MoE dispatch 微基准 + 端到端 profiling 清单（不改 SGLang 源码）
+```
+
+### SGLang MoE Profiling（`projects/sglang_moe_profiling/`）
+
+只读引用 `/root/.cuda/sglang`，通过独立 GPU/端口跑 benchmark，不影响生产服务。
+
+| 文件 | 用途 |
+|------|------|
+| `README.md` | Profiling checklist、Mega vs DeepEP 切换方式 |
+| `ROADMAP.md` | 8 周选题路线（扩大 Mega 覆盖 / 融合 pre_dispatch / 系统报告） |
+| `GPU_OCCUPIED.md` | GPU 被 SGLang 占满时仍可做的 benchmark 方案 |
+| `bench_colocated.sh` | 与生产进程共享 GPU 的 dispatch 微基准 |
+| `profile_live_sglang.sh` / `.py` | 对运行中服务 `/start_profile` + 负载（零额外模型） |
+| `nsys_attach_scheduler.sh` | torch trace 不可用时的 Nsight attach fallback |
+| `analyze_trace.py` | 从 chrome trace 汇总 MoE 相关 op |
+| `qwen35_vs_mega_path.md` | 生产 Qwen 路径 vs Mega-MoE 对照 |
+| `bench_dispatch_pipeline.py` | DeepEP vs naive all2all dispatch 计时 |
+| `run_isolated_sglang_bench.sh` | 有空闲 GPU 时：隔离端口对比 backend |
+| `profiling_log_template.md` | 记录 profiling 结果的表格模板 |
+
+```bash
+cd projects/sglang_moe_profiling
+cp config.example.env local.env   # 编辑 BENCH_GPUS / BENCH_PORT
+CUDA_VISIBLE_DEVICES=6,7 torchrun --nproc_per_node=2 bench_dispatch_pipeline.py
 ```
 
 ---
