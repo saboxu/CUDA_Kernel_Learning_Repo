@@ -1,9 +1,10 @@
 # CUDA Kernel Learning Repo
 
-CUDA kernel 学习与练习仓库，包含两类内容：
+CUDA kernel 学习与练习仓库，包含三类内容：
 
 - **`kernels/`**：面向做题/评测的算子实现，统一暴露 `extern "C" void solve(...)` 接口
 - **`projects/`**：GEMM 优化、NVSHMEM 通信等更深入的学习与 benchmark 工程
+- **`mega-moe/`**：Mega-MoE / DeepGEMM 内核阅读笔记（Dispatch、Pull、对称内存、WGMMA 等）
 
 所有 `kernels/` 实现仅依赖 CUDA Runtime，不使用 cuBLAS / CUTLASS 等外部库。
 
@@ -20,6 +21,10 @@ CUDA_Kernel_Learning_Repo/
 │   ├── nearest_neighbor.cu         # 3D 最近邻（排除自身）
 │   ├── speculative_decoding_verify.cu  # 投机解码 token 验证
 │   └── token_embedding.cu          # Token Embedding + LayerNorm
+├── mega-moe/                       # Mega-MoE 代码导读（DeepGEMM sm90_fp8_mega_moe）
+│   ├── README.md
+│   ├── part1_overview_and_dispatch.md
+│   └── part2_pull_symm_memory_and_wgmma.md
 └── projects/                       # 学习 & benchmark 工程
     ├── thread_tile.cu              # Thread / Warp Tile GEMM（FP32/FP16/WMMA）
     ├── thread_tile_bench.cu
@@ -138,6 +143,24 @@ make thread_tile
 
 ---
 
+## Mega-MoE 导读 (`mega-moe/`)
+
+阅读 DeepGEMM / SGLang **Mega-MoE** fused kernel 的笔记（以 Hopper `sm90_fp8_mega_moe.cuh` 为主）：
+
+| 文档 | 内容 |
+|------|------|
+| [mega-moe/part1_overview_and_dispatch.md](./mega-moe/part1_overview_and_dispatch.md) | 架构、warp 分工、Dispatch metadata、与 naive All-to-All 对照、L1/L2、同步原语 |
+| [mega-moe/part2_pull_symm_memory_and_wgmma.md](./mega-moe/part2_pull_symm_memory_and_wgmma.md) | Pull token、索引表 / round-robin、对称内存与 rendezvous、L1 pool 握手、WGMMA pipeline |
+
+主要对照源码（SGLang venv 内 DeepGEMM）：
+
+- `deep_gemm/include/deep_gemm/impls/sm90_fp8_mega_moe.cuh`
+- `deep_gemm/include/deep_gemm/scheduler/mega_moe.cuh`
+- `deep_gemm/mega/__init__.py`（`symm_mem` 对称 buffer）
+- `sglang/srt/layers/moe/mega_moe.py`
+
+---
+
 ## 通用设计模式
 
 ### 1. Thread Tile GEMM
@@ -220,4 +243,11 @@ block 内 warp / shared memory 归约后，**必须**把结果广播给所有 th
 4. token_embedding.cu / moe_topk_gating.cu      →  Transformer 基础算子
 5. speculative_decoding_verify.cu               →  条件分支 + 概率采样
 6. nearest_neighbor.cu                          →  O(N²) 并行 + smem tile 优化
+7. mega-moe/part1 → part2                       →  Mega-MoE fused kernel 阅读（需多卡 EP / DeepGEMM 环境）
 ```
+
+---
+
+## 维护说明
+
+本仓库 **`README.md` 需与目录内容保持同步**：新增/删除 `kernels/`、`projects/`、`mega-moe/` 等目录或重要文档时，应一并更新根目录 README 的目录树、表格与学习路线。
