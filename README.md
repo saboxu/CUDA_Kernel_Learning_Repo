@@ -1,10 +1,11 @@
 # CUDA Kernel Learning Repo
 
-CUDA kernel 学习与练习仓库，包含三类内容：
+CUDA kernel 学习与练习仓库，包含四类内容：
 
 - **`kernels/`**：面向做题/评测的算子实现，统一暴露 `extern "C" void solve(...)` 接口
 - **`projects/`**：GEMM 优化、NVSHMEM 通信等更深入的学习与 benchmark 工程
 - **`mega-moe/`**：Mega-MoE / DeepGEMM 内核阅读笔记（Dispatch、Pull、对称内存、WGMMA 等）
+- **`tilelang/`**：TileLang DSL 内核学习与实验（对照手写 CUDA / DeepGEMM `tilelang_ops`）
 
 所有 `kernels/` 实现仅依赖 CUDA Runtime，不使用 cuBLAS / CUTLASS 等外部库。
 
@@ -26,6 +27,9 @@ CUDA_Kernel_Learning_Repo/
 │   ├── part1_overview_and_dispatch.md
 │   ├── part2_pull_symm_memory_and_wgmma.md
 │   └── part3_deepep_full_pipeline.md   # DeepEP Prologue→Combine 全流程
+├── tilelang/                       # TileLang DSL 学习与实验
+│   ├── README.md
+│   └── experiments/
 └── projects/                       # 学习 & benchmark 工程
     ├── thread_tile.cu              # Thread / Warp Tile GEMM（FP32/FP16/WMMA）
     ├── thread_tile_bench.cu
@@ -168,6 +172,19 @@ make thread_tile
 
 ---
 
+## TileLang 学习 (`tilelang/`)
+
+TileLang DSL 算子学习与实验，可与 `kernels/` 手写 CUDA、`mega-moe/` 阅读笔记对照。
+
+| 路径 | 内容 |
+|------|------|
+| [tilelang/README.md](./tilelang/README.md) | 目录说明、环境、学习路线 |
+| [tilelang/experiments/](./tilelang/experiments/) | TileLang 实验脚本（待补充） |
+
+本机可参考的 TileLang 实现：`/root/.cuda/DeepGEMM/third-party/tilelang_ops/`（如 `swiglu_apply_weight_to_fp8.py`）。
+
+---
+
 ## 通用设计模式
 
 ### 1. Thread Tile GEMM
@@ -251,7 +268,8 @@ block 内 warp / shared memory 归约后，**必须**把结果广播给所有 th
 5. speculative_decoding_verify.cu               →  条件分支 + 概率采样
 6. nearest_neighbor.cu                          →  O(N²) 并行 + smem tile 优化
 7. mega-moe/part1 → part2 → part3              →  Mega-MoE + DeepEP 全流程（EP / DeepGEMM 环境）
-8. projects/sglang_moe_profiling                →  MoE dispatch 微基准 + 端到端 profiling 清单（不改 SGLang 源码）
+8. tilelang/                                    →  TileLang DSL（对照 DeepGEMM tilelang_ops）
+9. projects/sglang_moe_profiling                →  MoE dispatch 微基准 + 端到端 profiling 清单（不改 SGLang 源码）
 ```
 
 ### SGLang MoE Profiling（`projects/sglang_moe_profiling/`）
@@ -282,4 +300,4 @@ CUDA_VISIBLE_DEVICES=6,7 torchrun --nproc_per_node=2 bench_dispatch_pipeline.py
 
 ## 维护说明
 
-本仓库 **`README.md` 需与目录内容保持同步**：新增/删除 `kernels/`、`projects/`、`mega-moe/` 等目录或重要文档时，应一并更新根目录 README 的目录树、表格与学习路线。
+本仓库 **`README.md` 需与目录内容保持同步**：新增/删除 `kernels/`、`projects/`、`mega-moe/`、`tilelang/` 等目录或重要文档时，应一并更新根目录 README 的目录树、表格与学习路线。

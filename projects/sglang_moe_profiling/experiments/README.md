@@ -53,13 +53,37 @@
 
 ---
 
+## 实验 E — Epilogue ↔ Grouped GEMM pipeline
+
+**动机**：DeepEP epilogue 写 `recv_x` 与 DeepGEMM masked grouped GEMM 串行；可用双 stream 做 scatter‖GEMM overlap（EventOverlap 模式）。
+
+**位置**：`experiments/epilogue_gemm_pipeline/`
+
+```bash
+cd experiments/epilogue_gemm_pipeline
+CUDA_VISIBLE_DEVICES=0 python bench_epilogue_gemm_pipeline.py
+```
+
+**L20Z 结论（BF16 prototype）**：
+- 正确性：baseline vs streaming pipeline 对齐 ✓
+- 单 step：baseline ~175µs（scatter ~120 + GEMM ~50）；chunk 流水 **更慢**（launch 开销）
+- 稳态双缓冲 8 step（Triton scatter）：**~0.85–0.93×**（单卡 compute‖compute 争 SM）
+- **Fake RDMA 双缓冲**（`bench_fake_rdma_pipeline.py --preset demo`）：**~1.24×**（H2D copy ‖ GEMM，comm vs compute 资源分离）
+- 简历表述：架构验证 + 正确性；latency 收益需 comm‖compute 条件，真实路径是 DeepEP 跨节点 overlap / Mega-MoE
+
+详见 `epilogue_gemm_pipeline/README.md`。
+
+---
+
 ## 文件约定
 
 ```
 experiments/
-├── README.md                 # 本文件
-├── topk_layout_bench.py      # TODO: Phase 1 实现
-└── results/                  # CSV / 截图
+├── README.md
+├── attention_fusion/           # Exp D
+├── epilogue_gemm_pipeline/     # Exp E: scatter‖grouped GEMM
+├── topk_layout_bench.py        # TODO
+└── results/
 ```
 
 PR 到 SGLang 前：先在 learning repo 证明思路，等有空闲 GPU 再做 DeepSeek EP 验证。
